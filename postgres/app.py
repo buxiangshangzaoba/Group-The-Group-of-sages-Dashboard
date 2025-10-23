@@ -10,23 +10,18 @@ from pymongo import MongoClient
 
 load_dotenv()
 
-#Postgres schema helper
-PG_SCHEMA = os.getenv("PG_SCHEMA", "public")   # CHANGE: "public" to your own schema name
+# Postgres schema helper
+PG_SCHEMA = os.getenv("PG_SCHEMA", "public")
 def qualify(sql: str) -> str:
-    # Replace occurrences of {S}.<table> with <schema>.<table>
     return sql.replace("{S}.", f"{PG_SCHEMA}.")
 
 # CONFIG: Postgres and Mongo Queries
 CONFIG = {
     "postgres": {
         "enabled": True,
-        "uri": os.getenv("PG_URI", "postgresql+psycopg2://postgres:password@localhost:5432/postgres"),  # Will read from your .env file
+        "uri": os.getenv("PG_URI", "postgresql+psycopg2://postgres:password@localhost:5432/postgres"),
         "queries": {
-            #CHANGE: Replace all the following Postgres queries with your own queries, for each user you identified for your project's Information System
-            # Each query must have a unique name, an SQL string, a chart specification, tags (for user roles), and optional params (parameters)
-            # :doctor_id, :nurse_id, :patient_name, etc., are placeholders. Their values will come from the dashboard sidebar.
-            
-            #User 1: PERSONAL USERS 
+            # User 1: PERSONAL USERS 
             "Personal User: Weekend Events Based on Preferences (table)": {
                 "sql": """
                     SELECT e.event_id, e.event_name, e.start_time, e.price, v.venue_name, v.city
@@ -70,7 +65,7 @@ CONFIG = {
                 "params": ["user_id"]
             },
 
-            #User 2: STUDENTS 
+            # User 2: STUDENTS 
             "Student: Budget-Friendly Events (table)": {
                 "sql": """
                     SELECT e.event_id, e.event_name, e.price, v.venue_name, v.venue_address
@@ -120,7 +115,7 @@ CONFIG = {
                 "params": ["user_id"]
             },
 
-            #User 3: OFFICE WORKERS 
+            # User 3: OFFICE WORKERS 
             "Office Worker: After-Work & Weekend Events (table)": {
                 "sql": """
                     SELECT e.event_id, e.event_name, e.start_time, v.venue_name, v.city,
@@ -178,7 +173,7 @@ CONFIG = {
                 "tags": ["office_worker"]
             },
 
-            #User 4: ENTERTAINMENT INDUSTRY PRACTITIONERS 
+            # User 4: ANALYSTS 
             "Analyst: Vendor Performance Overview (bar)": {
                 "sql": """
                     SELECT vd.vendor_id, vd.vendor_name, 
@@ -238,93 +233,107 @@ CONFIG = {
 
     "mongo": {
         "enabled": True,
-        "uri": os.getenv("MONGO_URI", "mongodb://localhost:27017"),  # Will read from the .env file
-        "db_name": os.getenv("MONGO_DB", "eldercare"),               # Will read from the .env file
+        "uri": os.getenv("MONGO_URI", "mongodb://localhost:27017"),
+        "db_name": os.getenv("MONGO_DB", "dmd202510101"),
         
-        # CHANGE: Just like above, replace all the following Mongo queries with your own, for the different users you identified
         "queries": {
-            "TS: Hourly avg heart rate (resident 501, last 24h)": {
-                "collection": "bracelet_readings_ts",
+            "User Activity: Event Views in Last 7 Days (line)": {
+                "collection": "user_activity",
                 "aggregate": [
                     {"$match": {
-                        "meta.resident_id": 501,
-                        "ts": {"$gte": dt.datetime.utcnow() - dt.timedelta(hours=24)}
+                        "activity_type": "view_event",
+                        "timestamp": {"$gte": dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)}
                     }},
                     {"$project": {
-                        "hour": {"$dateTrunc": {"date": "$ts", "unit": "hour"}},
-                        "hr": "$heart_rate_bpm"
+                        "date": {"$dateTrunc": {"date": "$timestamp", "unit": "day"}},
+                        "user_id": 1
                     }},
-                    {"$group": {"_id": "$hour", "avg_hr": {"$avg": "$hr"}, "n": {"$count": {}}}},
+                    {"$group": {"_id": "$date", "daily_views": {"$count": {}}}},
                     {"$sort": {"_id": 1}}
                 ],
-                "chart": {"type": "line", "x": "_id", "y": "avg_hr"}
+                "chart": {"type": "line", "x": "_id", "y": "daily_views"}
             },
 
-            "TS: Exceedance counts (SpO2 < 92, last 7 days) by resident": {
-                "collection": "bracelet_readings_ts",
+            "User Preferences: Most Popular Event Categories (bar)": {
+                "collection": "user_preferences",
+                "aggregate": [
+                    {"$unwind": "$preferred_categories"},
+                    {"$group": {"_id": "$preferred_categories", "user_count": {"$count": {}}}},
+                    {"$sort": {"user_count": -1}},
+                    {"$limit": 10}
+                ],
+                "chart": {"type": "bar", "x": "_id", "y": "user_count"}
+            },
+
+            "User Behavior: Click-through Rates by Event Type (table)": {
+                "collection": "user_activity",
                 "aggregate": [
                     {"$match": {
-                        "ts": {"$gte": dt.datetime.utcnow() - dt.timedelta(days=7)},
-                        "spo2_pct": {"$lt": 92}
+                        "activity_type": {"$in": ["view_event", "click_register"]}
                     }},
-                    {"$group": {"_id": "$meta.resident_id", "hits": {"$count": {}}}},
-                    {"$sort": {"hits": -1}}
-                ],
-                "chart": {"type": "bar", "x": "_id", "y": "hits"}
-            },
-
-            "Telemetry: Latest reading per device": {
-                "collection": "bracelet_data",
-                "aggregate": [
-                    {"$sort": {"ts": -1, "_id": -1}},
-                    {"$group": {"_id": "$device_id", "doc": {"$first": "$$ROOT"}}},
-                    {"$replaceRoot": {"newRoot": "$doc"}},
+                    {"$group": {
+                        "_id": "$event_type",
+                        "total_views": {"$sum": {"$cond": [{"$eq": ["$activity_type", "view_event"]}, 1, 0]}},
+                        "total_clicks": {"$sum": {"$cond": [{"$eq": ["$activity_type", "click_register"]}, 1, 0]}}
+                    }},
                     {"$project": {
-                        "_id": 0, "device_id": 1, "resident_id": 1, "ts": 1,
-                        "hr": "$metrics.heart_rate_bpm", "spo2": "$metrics.spo2_pct",
-                        "status": 1
-                    }}
+                        "event_type": "$_id",
+                        "total_views": 1,
+                        "total_clicks": 1,
+                        "click_through_rate": {"$round": [
+                            {"$multiply": [
+                                {"$divide": ["$total_clicks", "$total_views"]}, 
+                                100
+                            ]}, 
+                            2
+                        ]}
+                    }},
+                    {"$sort": {"click_through_rate": -1}}
                 ],
                 "chart": {"type": "table"}
             },
 
-            "Telemetry: Battery status distribution": {
-                "collection": "bracelet_data",
+            "User Segmentation: Age Group Distribution (pie)": {
+                "collection": "user_profiles",
                 "aggregate": [
                     {"$project": {
-                        "battery": {"$ifNull": ["$battery_pct", None]},
-                        "bucket": {
+                        "age_group": {
                             "$switch": {
                                 "branches": [
-                                    {"case": {"$gte": ["$battery_pct", 80]}, "then": "80–100"},
-                                    {"case": {"$gte": ["$battery_pct", 60]}, "then": "60–79"},
-                                    {"case": {"$gte": ["$battery_pct", 40]}, "then": "40–59"},
-                                    {"case": {"$gte": ["$battery_pct", 20]}, "then": "20–39"},
+                                    {"case": {"$lt": ["$age", 25]}, "then": "18-24"},
+                                    {"case": {"$lt": ["$age", 35]}, "then": "25-34"},
+                                    {"case": {"$lt": ["$age", 45]}, "then": "35-44"},
+                                    {"case": {"$lt": ["$age", 55]}, "then": "45-54"},
                                 ],
-                                "default": "<20 or null"
+                                "default": "55+"
                             }
                         }
                     }},
-                    {"$group": {"_id": "$bucket", "cnt": {"$count": {}}}},
-                    {"$sort": {"cnt": -1}}
+                    {"$group": {"_id": "$age_group", "count": {"$count": {}}}},
+                    {"$sort": {"count": -1}}
                 ],
-                "chart": {"type": "pie", "names": "_id", "values": "cnt"}
+                "chart": {"type": "pie", "names": "_id", "values": "count"}
             },
 
-            "TS Treemap: readings count by resident and device (last 24h)": {
-                "collection": "bracelet_readings_ts",
+            "Real-time Analytics: Active Users by Hour (bar)": {
+                "collection": "user_sessions",
                 "aggregate": [
-                    {"$match": {"ts": {"$gte": dt.datetime.utcnow() - dt.timedelta(hours=24)}}},
-                    {"$group": {"_id": {"resident": "$meta.resident_id", "device": "$meta.device_id"}, "cnt": {"$count": {}}}},
-                    {"$project": {"resident": "$_id.resident", "device": "$_id.device", "cnt": 1, "_id": 0}}
+                    {"$match": {
+                        "last_activity": {"$gte": dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)}
+                    }},
+                    {"$project": {
+                        "hour": {"$hour": "$last_activity"}
+                    }},
+                    {"$group": {"_id": "$hour", "active_users": {"$count": {}}}},
+                    {"$sort": {"_id": 1}}
                 ],
-                "chart": {"type": "treemap", "path": ["resident", "device"], "values": "cnt"}
+                "chart": {"type": "bar", "x": "_id", "y": "active_users"}
             }
         }
     }
 }
 
-# The following block of code will create a simple Streamlit dashboard page
+# Streamlit dashboard configuration
 st.set_page_config(page_title="GalaGo Event Recommendation Dashboard", layout="wide")
 st.title("GalaGo Event Recommendation Dashboard")
 
@@ -368,10 +377,11 @@ def run_mongo_aggregate(_client, db_name: str, coll: str, stages: list):
 
 def render_chart(df: pd.DataFrame, spec: dict):
     if df.empty:
-        st.info("No rows.")
+        st.info("No data available.")
         return
+    
     ctype = spec.get("type", "table")
-    # light datetime parsing for x axes
+    
     for c in df.columns:
         if df[c].dtype == "object":
             try:
@@ -382,92 +392,116 @@ def render_chart(df: pd.DataFrame, spec: dict):
     if ctype == "table":
         st.dataframe(df, use_container_width=True)
     elif ctype == "line":
-        st.plotly_chart(px.line(df, x=spec["x"], y=spec["y"]), use_container_width=True)
+        fig = px.line(df, x=spec["x"], y=spec["y"])
+        st.plotly_chart(fig, use_container_width=True)
     elif ctype == "bar":
-        st.plotly_chart(px.bar(df, x=spec["x"], y=spec["y"]), use_container_width=True)
+        fig = px.bar(df, x=spec["x"], y=spec["y"])
+        st.plotly_chart(fig, use_container_width=True)
     elif ctype == "pie":
-        st.plotly_chart(px.pie(df, names=spec["names"], values=spec["values"]), use_container_width=True)
-    elif ctype == "heatmap":
-        pivot = pd.pivot_table(df, index=spec["rows"], columns=spec["cols"], values=spec["values"], aggfunc="mean")
-        st.plotly_chart(px.imshow(pivot, aspect="auto", origin="upper",
-                                  labels=dict(x=spec["cols"], y=spec["rows"], color=spec["values"])),
-                        use_container_width=True)
+        fig = px.pie(df, names=spec["names"], values=spec["values"])
+        st.plotly_chart(fig, use_container_width=True)
     elif ctype == "treemap":
-        st.plotly_chart(px.treemap(df, path=spec["path"], values=spec["values"]), use_container_width=True)
+        fig = px.treemap(df, path=spec["path"], values=spec["values"])
+        st.plotly_chart(fig, use_container_width=True)
     else:
         st.dataframe(df, use_container_width=True)
 
-# The following block of code is for the dashboard sidebar, where you can pick your users, provide parameters, etc.
+# Dashboard sidebar
 with st.sidebar:
-    st.header("Connections")
-    # These fields are pre-filled from .env file
-    pg_uri = st.text_input("Postgres URI", CONFIG["postgres"]["uri"])     
-    mongo_uri = st.text_input("Mongo URI", CONFIG["mongo"]["uri"])        
-    mongo_db = st.text_input("Mongo DB name", CONFIG["mongo"]["db_name"]) 
+    st.header("Database Connections")
+    pg_uri = st.text_input("PostgreSQL URI", CONFIG["postgres"]["uri"])     
+    mongo_uri = st.text_input("MongoDB URI", CONFIG["mongo"]["uri"])        
+    mongo_db = st.text_input("MongoDB Database", CONFIG["mongo"]["db_name"]) 
     st.divider()
     auto_run = st.checkbox("Auto-run on selection change", value=False, key="auto_run_global")
 
-    st.header("Role & Parameters")
-    # CHANGE: Change the different roles, the specific attributes, parameters used, etc., to match your own Information System
-    role = st.selectbox("User role", ["personal_user","student","office_worker","analyst","all"], index=4)
-    user_id = st.number_input("user_id", min_value=1, value=1, step=1)
+    st.header("User Role & Parameters")
+    role = st.selectbox("Select User Role", 
+                       ["personal_user", "student", "office_worker", "analyst", "all"], 
+                       index=4)
+    user_id = st.number_input("User ID", min_value=1, value=1, step=1)
 
     PARAMS_CTX = {
         "user_id": int(user_id),
     }
 
-#Postgres part of the dashboard
-st.subheader("Postgres")
+# Database connection test
 try:
-    
+    test_engine = create_engine(pg_uri)
+    with test_engine.connect() as conn:
+        result = conn.execute(text("SELECT COUNT(*) as user_count FROM app_user"))
+        user_count = result.scalar()
+        st.sidebar.success(f"✅ Database connected! Users: {user_count}")
+        
+        tables_result = conn.execute(text("""
+            SELECT table_name 
+            FROM information_schema.tables 
+            WHERE table_schema = 'public'
+        """))
+        tables = [row[0] for row in tables_result]
+        st.sidebar.info(f"Tables: {', '.join(tables)}")
+        
+except Exception as e:
+    st.sidebar.error(f"❌ Database connection failed: {e}")
+
+# PostgreSQL Query Section
+st.header("📊 PostgreSQL Queries")
+try:
     eng = get_pg_engine(pg_uri)
 
-    with st.expander("Run Postgres query", expanded=True):
-        # The following will filter queries by role
+    with st.expander("Run PostgreSQL Query", expanded=True):
         def filter_queries_by_role(qdict: dict, role: str) -> dict:
-            def ok(tags):
-                t = [s.lower() for s in (tags or ["all"])]
-                return "all" in t or role.lower() in t
-            return {name: q for name, q in qdict.items() if ok(q.get("tags"))}
+            # TEMPORARY: Show all queries for debugging
+            print(f"DEBUG: Available queries: {list(qdict.keys())}")
+            return qdict  # Show all queries temporarily
+            
+            # Original filtering logic (commented out for now)
+            # def ok(tags):
+            #     t = [s.lower() for s in (tags or ["all"])]
+            #     return "all" in t or role.lower() in t
+            # return {name: q for name, q in qdict.items() if ok(q.get("tags"))}
 
         pg_all = CONFIG["postgres"]["queries"]
         pg_q = filter_queries_by_role(pg_all, role)
 
-        names = list(pg_q.keys()) or ["(no queries for this role)"]
-        sel = st.selectbox("Choose a saved query", names, key="pg_sel")
-
-        if sel in pg_q:
+        names = list(pg_q.keys())
+        st.write(f"Available queries: {len(names)}")
+        
+        if names:
+            sel = st.selectbox("Choose a PostgreSQL Query", names, key="pg_sel")
             q = pg_q[sel]
             sql = qualify(q["sql"])   
             st.code(sql, language="sql")
 
-            run  = auto_run or st.button("▶ Run Postgres", key="pg_run")
+            run = auto_run or st.button("▶ Execute PostgreSQL Query", key="pg_run")
             if run:
                 wanted = q.get("params", [])
                 params = {k: PARAMS_CTX[k] for k in wanted}
                 df = run_pg_query(eng, sql, params=params)
+                st.write(f"Results: {len(df)} rows")
                 render_chart(df, q["chart"])
         else:
-            st.info("No Postgres queries tagged for this role.")
+            st.error("No queries available. Check database connection and table structure.")
 except Exception as e:
-    st.error(f"Postgres error: {e}")
+    st.error(f"PostgreSQL Error: {e}")
 
-# Mongo panel
+# MongoDB Query Section
 if CONFIG["mongo"]["enabled"]:
-    st.subheader("🍃 MongoDB")
+    st.header("🍃 MongoDB Analytics")
     try:
         mongo_client = get_mongo_client(mongo_uri)   
         metric_row(mongo_overview(mongo_client, mongo_db))
 
-        with st.expander("Run Mongo aggregation", expanded=True):
+        with st.expander("Run MongoDB Aggregation", expanded=True):
             mongo_query_names = list(CONFIG["mongo"]["queries"].keys())
-            selm = st.selectbox("Choose a saved aggregation", mongo_query_names, key="mongo_sel")
+            selm = st.selectbox("Choose a MongoDB Query", mongo_query_names, key="mongo_sel")
             q = CONFIG["mongo"]["queries"][selm]
             st.write(f"**Collection:** `{q['collection']}`")
             st.code(str(q["aggregate"]), language="python")
-            runm = auto_run or st.button("▶ Run Mongo", key="mongo_run")
+            runm = auto_run or st.button("▶ Execute MongoDB Query", key="mongo_run")
             if runm:
                 dfm = run_mongo_aggregate(mongo_client, mongo_db, q["collection"], q["aggregate"])
+                st.write(f"Results: {len(dfm)} documents")
                 render_chart(dfm, q["chart"])
     except Exception as e:
-        st.error(f"Mongo error: {e}")
+        st.error(f"MongoDB Error: {e}")
