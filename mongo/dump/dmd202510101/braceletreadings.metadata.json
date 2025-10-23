@@ -1,0 +1,1 @@
+{"options":{"expireAfterSeconds":{"$numberLong":"77761"},"timeseries":{"timeField":"ts","granularity":"seconds","bucketMaxSpanSeconds":{"$numberInt":"3600"}}},"indexes":[],"collectionName":"braceletreadings","type":"timeseries"}

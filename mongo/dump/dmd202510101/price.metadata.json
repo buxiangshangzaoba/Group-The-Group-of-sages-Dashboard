@@ -1,0 +1,1 @@
+{"options":{"expireAfterSeconds":{"$numberLong":"2529000"},"timeseries":{"timeField":"ts","granularity":"seconds","bucketMaxSpanSeconds":{"$numberInt":"3600"}}},"indexes":[],"collectionName":"price","type":"timeseries"}
